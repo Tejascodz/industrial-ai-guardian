@@ -107,6 +107,7 @@ static const double MAX_FAULT = 1.0e4;      // sensor fault parameter
 static const double MAX_ACT = 100.0;        // valve offset, %
 static const double MAX_REPLAY_H = 100.0;   // replayed history, h
 static const double MAX_JITTER = 1.0;       // relative replay noise
+static const size_t MAX_SENSOR_FAULTS = 64;  // active sensor faults; keeps each step cheap
 
 static bool valid_sp(const std::string& n) {
     return n == "prod_rate" || n == "reactor_pressure" || n == "reactor_level" || n == "reactor_temp" ||
@@ -328,6 +329,7 @@ static int interactive(Sim& sim) {
             if (!(in >> tag >> type) || tag < 1 || tag > NY || !valid_fault(type) ||
                 ((in >> tp) && !parse_num(tp, -MAX_FAULT, MAX_FAULT, p)))
                 err = "usage: sf TAG TYPE P";
+            else if (sim.sfs.size() >= MAX_SENSOR_FAULTS) err = "too many active sensor faults";
             else sim.sfs.push_back({tag - 1, type, sim.t, p, false, sim.truth_of(tag - 1)});
         } else if (cmd == "sfclear") {
             std::string which;

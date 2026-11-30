@@ -187,3 +187,32 @@ def test_ground_truth_stays_on_the_server_until_revealed(client):
         assert len(snap["state"]["truth"]) == 2
         assert _result(ws)["control"]["reveal"] is True
     assert any(r["event"].get("action") == "ground_truth_revealed" for r in client.session.audit.tail(10))
+
+
+def test_deeply_nested_json_is_refused_and_the_session_survives(client):
+    with client.websocket_connect("/ws?token=secret-token", headers=ORIGIN) as ws:
+        _hello(ws)
+        ws.send_text('{"req":' + "[" * 3000 + "]" * 3000 + ',"cmd":"run","running":true}')
+        assert _result(ws)["ok"] is False
+        ws.send_json({"cmd": "setpoint", "name": "prod_rate", "value": 23.0})
+        assert _result(ws)["ok"] is True  # same connection still works
+
+
+def test_only_an_integer_request_id_is_echoed(client):
+    with client.websocket_connect("/ws?token=secret-token", headers=ORIGIN) as ws:
+        _hello(ws)
+        ws.send_json({"req": {"a": "x" * 1000}, "cmd": "speed", "value": 1000.0})
+        assert _result(ws)["req"] is None
+        ws.send_json({"req": 7, "cmd": "speed", "value": 1000.0})
+        assert _result(ws)["req"] == 7
+
+
+def test_a_short_fixed_token_is_refused(monkeypatch):
+    from dashboard.server import new_token
+    monkeypatch.setenv("GUARDIAN_DASHBOARD_TOKEN", "short")
+    with pytest.raises(SystemExit):
+        new_token()
+    monkeypatch.setenv("GUARDIAN_DASHBOARD_TOKEN", "x" * 32)
+    assert new_token() == "x" * 32
+    monkeypatch.delenv("GUARDIAN_DASHBOARD_TOKEN")
+    assert len(new_token()) >= 32 and new_token() != new_token()

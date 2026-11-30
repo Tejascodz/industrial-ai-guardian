@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from guardian import artifacts  # noqa: E402
-from guardian.audit import AuditLog  # noqa: E402
+from guardian.audit import AuditLog, head_path  # noqa: E402
 from guardian.evaluate import calibrate, prepare  # noqa: E402
 from guardian.features import DATA, load_split, runs, signature_runs  # noqa: E402
 from guardian.methods import Guardian  # noqa: E402
@@ -65,6 +65,8 @@ def main() -> None:
         sys.exit("no data yet: run `python scripts/generate_data.py` first")
 
     env_key = os.environ.get("GUARDIAN_KEY")
+    if env_key is not None and len(env_key) < 16:
+        sys.exit("GUARDIAN_KEY must be at least 16 characters (or unset it for a temporary session key)")
     key = env_key.encode() if env_key else None
     g, limits, ss = load_models(key)
     audit_path = ROOT / "results" / "audit_live.jsonl"
@@ -77,12 +79,15 @@ def main() -> None:
         audit_key = secrets.token_bytes(32)
         audit_path = ROOT / "results" / "audit_live_session.jsonl"
         audit_path.unlink(missing_ok=True)
+        head_path(audit_path).unlink(missing_ok=True)
         print("note: GUARDIAN_KEY not set; this session's audit log uses a temporary key")
     try:
         audit = AuditLog(audit_path, key=audit_key)
     except ValueError:
         broken = audit_path.with_suffix(".broken.jsonl")
         audit_path.rename(broken)
+        if head_path(audit_path).exists():
+            head_path(audit_path).rename(head_path(broken))
         print(f"existing audit log failed verification (wrong key or tampered); moved to {broken.name}")
         audit = AuditLog(audit_path, key=audit_key)
 
@@ -94,7 +99,8 @@ def main() -> None:
     print(f"\nGuardian control room: {url}\n(keep this link private: the token controls the trainer)\n")
     if not args.no_browser:
         threading.Timer(1.5, lambda: webbrowser.open(url)).start()
-    uvicorn.run(app, host=host, port=args.port, log_level="warning", ws_max_size=65536)
+    uvicorn.run(app, host=host, port=args.port, log_level="warning", ws_max_size=65536,
+                server_header=False, access_log=False)
 
 
 if __name__ == "__main__":

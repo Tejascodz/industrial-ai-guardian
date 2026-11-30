@@ -28,7 +28,7 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from guardian import artifacts  # noqa: E402
-from guardian.audit import AuditLog, verify  # noqa: E402
+from guardian.audit import AuditLog, head_path, verify  # noqa: E402
 from guardian.evaluate import persisted  # noqa: E402
 from guardian.features import SP_NAMES, load_split  # noqa: E402
 from guardian.opcua import PlantServer, SecureReadOnlyClient, make_identity  # noqa: E402
@@ -63,6 +63,7 @@ async def _serve(pki: Path, g, limits, key: bytes, run: pd.DataFrame, start_h: f
 
     audit_path = ROOT / "results" / "audit_demo.jsonl"
     audit_path.unlink(missing_ok=True)
+    head_path(audit_path).unlink(missing_ok=True)
     audit = AuditLog(audit_path, key=key)
     t0 = datetime(2026, 1, 1, tzinfo=UTC)
     history: list[dict] = []

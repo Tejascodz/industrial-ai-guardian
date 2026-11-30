@@ -398,6 +398,7 @@ HAI 21.03 is published under [CC BY-SA 4.0](https://github.com/icsdataset/hai#li
 | Environment variable | Used by | Meaning |
 |---|---|---|
 | `GUARDIAN_KEY` | `export_model.py`, `opcua_demo.py`, `dashboard` | HMAC key (at least 16 characters) that signs models and the audit log. There is no default. Without it, the dashboard fits a fresh model and signs its audit log with a random key for that session |
+| `GUARDIAN_DASHBOARD_TOKEN` | `dashboard` | Optional fixed access token (at least 24 characters). Without it, a random token is generated at each start |
 
 ### Library
 
@@ -548,10 +549,10 @@ Guardian is designed as a read-only monitoring layer. IEC 62443 is the reference
 |---|---|
 | Plant link | OPC UA SignAndEncrypt only (Aes256Sha256RsaPss, Basic256Sha256). X.509 certificates on both sides. The server's read-only permission ruleset refuses writes, even from a trusted client |
 | Input | Schema, finite-value, span and timestamp checks before any model sees a sample |
-| Models | No pickle. Arrays load with `allow_pickle=False`, and an HMAC-signed SHA-256 manifest is checked first. Loading requires the key |
-| Audit | HMAC-SHA256 hash-chained log of every alarm, diagnosis change and action. Thread-safe, verified as a stream |
-| Dashboard | Binds to `127.0.0.1` and answers only `127.0.0.1` or `localhost` host names. A random access token is compared in constant time. Origin check on the WebSocket, strict command schema with rate limits, Content-Security-Policy with no third-party code. Ground truth is withheld until revealed |
-| Supply chain | Pinned dependencies. `bandit`, `pip-audit`, `detect-secrets` and `ruff` run in CI |
+| Models | No pickle. Arrays load with `allow_pickle=False`, and an HMAC-signed SHA-256 manifest is checked first. Each file is read once and parsed from the bytes that were checked. Loading requires the key |
+| Audit | HMAC-SHA256 hash-chained log of every alarm, diagnosis change and action, plus a signed head so that records cut off the end are detected. Thread-safe, verified as a stream |
+| Dashboard | Binds to `127.0.0.1` and answers only `127.0.0.1` or `localhost` host names. A random access token (a fixed one must be at least 24 characters) is compared in constant time. Origin check on the WebSocket, strict command schema with rate limits, Content-Security-Policy with no third-party code, no server version banner. Ground truth is withheld until revealed |
+| Supply chain | Pinned dependencies, and CI actions pinned to commit hashes with read-only permissions. `bandit`, `pip-audit`, `detect-secrets` and `ruff` run in CI; Dependabot proposes updates |
 
 <details>
 <summary>Threat model: threats, controls and the tests that verify them</summary>
@@ -565,12 +566,12 @@ Guardian is designed as a read-only monitoring layer. IEC 62443 is the reference
 | T5 | Several transmitters frozen: lost link or denial of service (D) | Simultaneous flatline on 3 or more transmitters raises an integrity alarm | `results/attack_summary.csv` |
 | T6 | Malformed data (T, D) | Schema, finiteness, span and time checks; per-transmitter repair from past data only | `tests/test_security.py` |
 | T7 | Malicious model file (T, E) | No pickle; signed manifest checked before loading; key required | `test_artifact_tampering_is_refused`, `test_artifact_load_needs_a_key_unless_explicitly_unsigned` |
-| T8 | Rewriting alarm history (R) | HMAC hash chain; any edit, deletion or reordering breaks verification; writes serialised by a lock | `test_audit_log_detects_tampering`, `test_audit_log_stays_consistent_under_concurrent_writers` |
+| T8 | Rewriting alarm history (R) | HMAC hash chain and signed head; any edit, deletion, reordering or cut-off end breaks verification; writes serialised by a lock. Rolling back both files to an old copy is not detected locally, so a site would also ship the log off the host | `test_audit_log_detects_tampering`, `test_audit_log_detects_records_cut_off_the_end`, `test_audit_head_cannot_be_forged_without_the_key`, `test_audit_log_stays_consistent_under_concurrent_writers` |
 | T9 | Vulnerable dependencies (T, E) | Pinned versions; `pip-audit` in CI | CI |
 | T10 | Code-level flaws (E) | `bandit` and `ruff` in CI; the only subprocess runs the bundled simulator with fixed arguments and no shell | CI |
 | T11 | Alarm flooding erodes trust (D) | Limits set to a false-alarm budget; 3-sample persistence; diagnosis debounced in the HMI | `results/table_main.csv` |
 | T12 | Another local user or web page drives the dashboard (S, E) | Localhost binding and host check; random token; WebSocket origin check | `tests/test_dashboard.py` |
-| T13 | Malformed or abusive commands (T, D) | Strict schema, range checks, 4 KB cap, per-connection rate limit | `tests/test_dashboard.py` |
+| T13 | Malformed or abusive commands (T, D) | Strict schema, range checks, 4 KB cap, nesting limit, per-connection rate limit, a cap of 64 active faults in the simulator; a bad message never ends the session or returns internal errors | `tests/test_dashboard.py` |
 | T14 | Script injection into the operator's browser (T, E) | CSP `script-src 'self'`, no inline script, vendored uPlot and fonts, server strings set with `textContent`, `frame-ancestors 'none'` | `test_page_has_strict_security_headers` |
 | T15 | Ground truth leaks into a blind demo (I) | True values and injected faults stay on the server until revealed; the reveal is audited | `test_ground_truth_stays_on_the_server_until_revealed` |
 | T16 | Malformed input to the simulator (T, D) | Strict, bounded number parsing in batch and live mode | `test_simulator_refuses_non_finite_and_out_of_range_numbers` |
@@ -583,7 +584,7 @@ IEC 62443-3-3 foundational requirements:
 | FR1 Identification and authentication control | X.509 application certificates on both sides of the OPC UA link (T1) |
 | FR2 Use control | Read-only permission ruleset; least privilege for the monitoring identity (T3) |
 | FR3 System integrity | Replay, freeze and validation checks; signed model artifacts (T4 to T7) |
-| FR4 Data confidentiality | Encrypted OPC UA sessions; private keys written with 0600 permissions (T2) |
+| FR4 Data confidentiality | Encrypted OPC UA sessions; private keys created with 0600 permissions (T2) |
 | FR5 Restricted data flow | One-way architecture with no write path; a data diode is recommended |
 | FR6 Timely response to events | Integrity alarms within minutes; audit trail for investigation (T8) |
 | FR7 Resource availability | Freeze and denial-of-service detection (T5); Guardian is outside the control path |

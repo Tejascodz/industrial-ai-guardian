@@ -304,8 +304,12 @@ def create_app(session: LiveSession, token: str, audit_path: Path, key: bytes,
                     if bucket < 1.0:
                         raise CommandError("too many commands; slow down")
                     bucket -= 1.0
-                    data = json.loads(text)
-                    req = data.get("req") if isinstance(data, dict) else None
+                    try:
+                        data = json.loads(text)
+                    except RecursionError:  # absurdly nested JSON: refuse it, keep the connection
+                        raise CommandError("message is nested too deeply") from None
+                    if isinstance(data, dict) and type(data.get("req")) is int:
+                        req = data["req"]  # echoed back only if it is a plain integer
                     cmd = COMMAND.validate_python(data)
                     if isinstance(cmd, AuditCmd):
                         await ws.send_text(dumps({"type": "audit", "req": req, **hub.audit_view()}))
@@ -316,6 +320,11 @@ def create_app(session: LiveSession, token: str, audit_path: Path, key: bytes,
                 except (CommandError, ValidationError, ValueError) as e:
                     detail = e.errors()[0]["msg"] if isinstance(e, ValidationError) else str(e)
                     await ws.send_text(dumps({"type": "result", "req": req, "ok": False, "message": detail}))
+                except WebSocketDisconnect:
+                    raise
+                except Exception:  # never let one bad message end the session or leak internals
+                    await ws.send_text(dumps({"type": "result", "req": req, "ok": False,
+                                              "message": "command could not be processed"}))
         except WebSocketDisconnect:
             pass
         finally:
@@ -325,4 +334,10 @@ def create_app(session: LiveSession, token: str, audit_path: Path, key: bytes,
 
 
 def new_token() -> str:
-    return os.environ.get("GUARDIAN_DASHBOARD_TOKEN") or secrets.token_urlsafe(24)
+    """A fresh random token, or GUARDIAN_DASHBOARD_TOKEN if it is long enough to resist guessing."""
+    given = os.environ.get("GUARDIAN_DASHBOARD_TOKEN")
+    if given is None:
+        return secrets.token_urlsafe(24)
+    if len(given) < 24:
+        raise SystemExit("GUARDIAN_DASHBOARD_TOKEN must be at least 24 characters; unset it to get a random one")
+    return given

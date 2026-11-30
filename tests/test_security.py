@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 
 from guardian import artifacts
-from guardian.audit import AuditLog, verify
+from guardian.audit import AuditLog, head_path, verify
 from guardian.features import SP_NAMES
 from guardian.methods import Guardian
 from guardian.sim import BASE_SP, INTEGRITY
@@ -232,3 +232,61 @@ def test_simulator_refuses_non_finite_and_out_of_range_numbers(tmp_path):
                        capture_output=True, text=True, timeout=60)
     replies = [x for x in r.stdout.splitlines() if x.startswith(("OK", "ERR"))]
     assert [x.split()[0] for x in replies] == ["ERR"] * 5 + ["OK"]
+    # a flood of fault commands cannot grow the simulator's work without bound
+    r = subprocess.run([str(BINARY), "--interactive"], input="sf 9 bias 0.1\n" * 70 + "quit\n",  # nosec B603
+                       capture_output=True, text=True, timeout=60)
+    replies = [x for x in r.stdout.splitlines() if x.startswith(("OK", "ERR"))]
+    assert replies.count("OK") == 64 and replies[-1] == "ERR too many active sensor faults"
+
+
+def test_audit_log_detects_records_cut_off_the_end(tmp_path):
+    p = tmp_path / "a.jsonl"
+    log = AuditLog(p, key=b"secret")
+    for i in range(6):
+        log.append({"alarm": i})
+    lines = p.read_text().splitlines(keepends=True)
+    p.write_text("".join(lines[:4]))  # the last two records removed
+    assert verify(p, b"secret") == (False, 4)
+    p.write_text("")  # everything removed
+    assert verify(p, b"secret") == (False, 0)
+    p.write_text("".join(lines))
+    head_path(p).unlink()  # head removed to hide a truncation
+    assert verify(p, b"secret") == (False, 6)
+
+
+def test_audit_head_cannot_be_forged_without_the_key(tmp_path):
+    p = tmp_path / "a.jsonl"
+    log = AuditLog(p, key=b"secret")
+    for i in range(4):
+        log.append({"alarm": i})
+    lines = p.read_text().splitlines(keepends=True)
+    p.write_text("".join(lines[:2]))
+    rec = json.loads(lines[1])
+    head_path(p).write_text(json.dumps({"seq": 1, "hash": rec["hash"], "mac": "0" * 64}))
+    assert verify(p, b"secret")[0] is False
+
+
+def test_audit_log_tolerates_a_stop_between_record_and_head(tmp_path):
+    p = tmp_path / "a.jsonl"
+    log = AuditLog(p, key=b"secret")
+    log.append({"alarm": 0})
+    head = head_path(p).read_text()
+    log.append({"alarm": 1})
+    head_path(p).write_text(head)  # head one record behind, as after a crash
+    assert verify(p, b"secret") == (True, None)
+    AuditLog(p, key=b"secret").append({"alarm": 2})  # resumes and repairs the head
+    assert verify(p, b"secret") == (True, None)
+
+
+def test_private_keys_are_owner_only_from_creation(tmp_path):
+    import os
+    pytest.importorskip("asyncua")
+    from guardian.opcua import make_identity
+    old = os.umask(0)  # most permissive umask: the file must still not be readable by others
+    try:
+        ident = make_identity(tmp_path, "client", False)
+    finally:
+        os.umask(old)
+    assert ident.key.stat().st_mode & 0o777 == 0o600
+    make_identity(tmp_path, "client", False)  # re-creating an identity replaces the key
+    assert ident.key.stat().st_mode & 0o777 == 0o600

@@ -8,6 +8,8 @@ sim/te_cli
 models/
 results/audit_demo.jsonl
 results/audit_live*.jsonl
+results/audit_*.head
+results/audit_*.head.tmp
 .venv/
 .env
 *.pem

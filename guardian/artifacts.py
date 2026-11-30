@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import io
 import json
 from pathlib import Path
 
@@ -92,18 +93,24 @@ def load(in_dir: str | Path, key: bytes | None = None,
     d = Path(in_dir)
     manifest = json.loads((d / "manifest.json").read_text())
     files = manifest.get("files", {})
-    if set(files) != EXPECTED_FILES:  # every file that gets read must be covered, and nothing else
+    if not isinstance(files, dict) or set(files) != EXPECTED_FILES:
+        # every file that gets read must be covered, and nothing else
         raise ArtifactIntegrityError(f"manifest must list exactly {sorted(EXPECTED_FILES)}")
-    for name, digest in files.items():
-        if not hmac.compare_digest(_sha256(d / name), digest):
-            raise ArtifactIntegrityError(f"{name} does not match its manifest hash")
     if key is not None:  # a key, once given, is always enforced
         sig = manifest.get("hmac_sha256", "")
-        if not hmac.compare_digest(sig, _sign(manifest, key)):
+        if not isinstance(sig, str) or not hmac.compare_digest(sig, _sign(manifest, key)):
             raise ArtifactIntegrityError("manifest signature is missing or invalid")
+    # Each file is read once, and the bytes that were checked are the bytes that
+    # get parsed: swapping a file after the check cannot change what is loaded.
+    blobs = {}
+    for name in sorted(EXPECTED_FILES):
+        data = (d / name).read_bytes()
+        if not hmac.compare_digest(hashlib.sha256(data).hexdigest(), str(files[name])):
+            raise ArtifactIntegrityError(f"{name} does not match its manifest hash")
+        blobs[name] = data
 
-    cfg = json.loads((d / "config.json").read_text())
-    with np.load(d / "arrays.npz", allow_pickle=False) as z:
+    cfg = json.loads(blobs["config.json"])
+    with np.load(io.BytesIO(blobs["arrays.npz"]), allow_pickle=False) as z:
         a = {k: z[k] for k in z.files}
 
     g = Guardian(lags=cfg["lags"], use_instrument=cfg["use_instrument"],

@@ -16,6 +16,7 @@ Server side (a demo stand-in for the DCS, publishing the simulated plant)
 from __future__ import annotations
 
 import asyncio
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -64,10 +65,13 @@ def make_identity(out_dir: str | Path, name: str, server: bool, days: int = 365)
     )
     cert_path, key_path = out / f"{name}_cert.der", out / f"{name}_key.pem"
     cert_path.write_bytes(cert.public_bytes(serialization.Encoding.DER))
-    key_path.write_bytes(key.private_bytes(serialization.Encoding.PEM,
-                                           serialization.PrivateFormat.PKCS8,
-                                           serialization.NoEncryption()))
-    key_path.chmod(0o600)
+    pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                            serialization.NoEncryption())
+    # Created owner-only from the start: the key is never readable by others, not even briefly.
+    key_path.unlink(missing_ok=True)
+    fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(pem)
     return Identity(cert_path, key_path, uri)
 
 
